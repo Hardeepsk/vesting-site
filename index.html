@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: https://tile.openstreetmap.org https://server.arcgisonline.com; connect-src 'self'; frame-src about:; base-uri 'none'; form-action 'none'">
+<title>Vesting</title>
+<style>
+:root { color-scheme: light dark; }
+html, body { height: 100%; margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+body { display: flex; flex-direction: column; background: Canvas; color: CanvasText; }
+#gate { margin: auto; width: min(22rem, 90vw); display: grid; gap: .75rem; }
+#gate h1 { font-size: 1.25rem; margin: 0; }
+#gate input, #gate button { font: inherit; padding: .6rem .7rem; }
+#err { color: #b3261e; min-height: 1.4em; margin: 0; }
+#bar { display: none; padding: .35rem .75rem; font-size: .85rem; border-bottom: 1px solid #8884; justify-content: space-between; }
+#frame { display: none; flex: 1; width: 100%; border: 0; }
+</style>
+</head>
+<body>
+<form id="gate" autocomplete="off">
+<h1>Vesting</h1>
+<input id="pass" type="password" placeholder="Passcode" autocomplete="current-password" required autofocus>
+<button type="submit">Open</button>
+<p id="err" role="alert"></p>
+</form>
+<div id="bar"><span id="note">Read-only snapshot. Forms and live search are off.</span><a href="#" id="lock">Lock</a></div>
+<iframe id="frame" title="Vesting"></iframe>
+<script>
+(function () {
+  var pages = null;
+  var blobs = {};
+  var gate = document.getElementById("gate");
+  var err = document.getElementById("err");
+  var frame = document.getElementById("frame");
+  var bar = document.getElementById("bar");
+  function b64(s) { var b = atob(s), a = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return a; }
+  async function unlock(pass) {
+    var res = await fetch("bundle.json", { cache: "no-store" });
+    var meta = await res.json();
+    var base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);
+    var key = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: b64(meta.salt), iterations: meta.iterations, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    var plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(meta.iv) }, key, b64(meta.data));
+    var text = await new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+    pages = JSON.parse(text);
+  }
+  function assetUrl(raw) {
+    var p = raw.split("?")[0];
+    if (blobs[p]) return blobs[p];
+    var a = pages[p];
+    if (!a) return raw;
+    blobs[p] = URL.createObjectURL(new Blob([a.body], { type: a.type }));
+    return blobs[p];
+  }
+  function lookup(route) {
+    var u = new URL(route, "http://x.invalid");
+    var p = u.pathname.replace(/\/+$/, "") || "/";
+    var page = u.searchParams.get("page");
+    if (page && pages[p + "?page=" + page]) return pages[p + "?page=" + page];
+    return pages[p] || null;
+  }
+  function missing(route) {
+    var safe = route.replace(/[<>&"]/g, "");
+    return "<!doctype html><meta charset=utf-8><body style='font:15px system-ui;padding:2rem'><h1>Not in this snapshot</h1><p>" + safe + " is not part of the read-only copy.</p><p><a href='/'>Back to the brief</a></p>";
+  }
+  function render() {
+    var route = location.hash.slice(1) || "/";
+    var page = lookup(route);
+    var html = page ? page.body.replace(/(href|src)="(\/assets\/[^"]+)"/g, function (m, attr, p) { return attr + '="' + assetUrl(p) + '"'; }) : missing(route);
+    frame.onload = function () {
+      var doc = frame.contentDocument;
+      if (!doc) return;
+      doc.addEventListener("click", function (e) {
+        var a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+        if (!a) return;
+        var href = a.getAttribute("href") || "";
+        if (href.charAt(0) === "#") return;
+        e.preventDefault();
+        if (/^https?:/i.test(href)) { window.open(href, "_blank", "noopener"); return; }
+        if (href.charAt(0) === "/") location.hash = "#" + href;
+      }, true);
+      doc.addEventListener("submit", function (e) {
+        var f = e.target;
+        e.preventDefault();
+        if ((f.method || "get").toLowerCase() !== "get") return;
+        var q = new URLSearchParams(new FormData(f)).toString();
+        var action = f.getAttribute("action") || route.split("?")[0];
+        location.hash = "#" + action + (q ? "?" + q : "");
+      }, true);
+      document.title = doc.title || "Vesting";
+    };
+    frame.srcdoc = html;
+  }
+  window.addEventListener("hashchange", function () { if (pages) { render(); } });
+  gate.addEventListener("submit", async function (e) {
+    e.preventDefault();
+    err.textContent = "";
+    var pass = document.getElementById("pass").value;
+    try {
+      await unlock(pass);
+    } catch (x) {
+      err.textContent = "Wrong passcode.";
+      return;
+    }
+    gate.style.display = "none";
+    bar.style.display = "flex";
+    frame.style.display = "block";
+    render();
+  });
+  document.getElementById("lock").addEventListener("click", function (e) { e.preventDefault(); pages = null; location.hash = ""; location.reload(); });
+})();
+</script>
+</body>
+</html>
